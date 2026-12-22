@@ -7,7 +7,7 @@ async function bootstrap(): Promise<void> {
     logger: ['error', 'warn', 'log', 'debug'],
   });
   app.enableShutdownHooks();
-  Logger.log('🤖 Bot-Bybit started', 'Bootstrap');
+  Logger.log('🤖 Bot-Binance started', 'Bootstrap');
 }
 
 bootstrap().catch((err) => {

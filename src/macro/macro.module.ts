@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
-import { BybitModule } from '../bybit/bybit.module';
+import { BinanceModule } from '../binance/binance.module';
 import { MacroTrendService } from './macro-trend.service';
 
 @Module({
-  imports: [BybitModule],
+  imports: [BinanceModule],
   providers: [MacroTrendService],
   exports: [MacroTrendService],
 })

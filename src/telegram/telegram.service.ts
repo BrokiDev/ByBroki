@@ -7,18 +7,21 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Telegraf, Context } from 'telegraf';
-import { BybitService } from '../bybit/bybit.service';
+import { BinanceService } from '../binance/binance.service';
+import { IncomeRecord } from '../binance/binance.types';
 import { MacroTrendService } from '../macro/macro-trend.service';
 import { MarketScannerService } from '../market-scanner/market-scanner.service';
 import { StrategyService } from '../strategy/strategy.service';
-import { safeAwait, withRetry } from '../common/async.utils';
+import { safeAwait } from '../common/async.utils';
 import {
   EVT_GRID_OPENED,
   EVT_ORDER_FAILED,
   EVT_ORDER_PLACED,
+  EVT_RISK_ALERT,
   GridOpenedEvent,
   OrderFailedEvent,
   OrderPlacedEvent,
+  RiskAlertEvent,
 } from '../common/events';
 
 @Injectable()
@@ -29,7 +32,7 @@ export class TelegramService implements OnModuleInit, OnApplicationShutdown {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly bybit: BybitService,
+    private readonly binance: BinanceService,
     private readonly scanner: MarketScannerService,
     private readonly strategy: StrategyService,
     private readonly macro: MacroTrendService,
@@ -55,7 +58,7 @@ export class TelegramService implements OnModuleInit, OnApplicationShutdown {
 
     this.bot.start((ctx) =>
       ctx.reply(
-        '🤖 Bot-Bybit online.\nCommands: /status /scan /report /help',
+        '🤖 Bot-Binance online.\nCommands: /status /scan /report /help',
       ),
     );
     this.bot.help((ctx) =>
@@ -87,54 +90,26 @@ export class TelegramService implements OnModuleInit, OnApplicationShutdown {
   // ---------- Command handlers ----------
 
   private async handleStatus(ctx: Context): Promise<void> {
-    const [walletErr, walletRes] = await safeAwait(
-      withRetry(() =>
-        this.bybit.client.getWalletBalance({ accountType: 'UNIFIED' }),
-      ),
-    );
-    if (walletErr || !walletRes || walletRes.retCode !== 0) {
-      await ctx.reply(`❌ Wallet error: ${walletErr?.message ?? walletRes?.retMsg}`);
+    const [accErr, account] = await safeAwait(this.binance.getAccount());
+    if (accErr || !account) {
+      await ctx.reply(`❌ Account error: ${accErr?.message ?? 'empty response'}`);
       return;
     }
-    const account = (walletRes.result?.list ?? [])[0] as
-      | {
-          totalEquity?: string;
-          totalAvailableBalance?: string;
-          totalMarginBalance?: string;
-        }
-      | undefined;
 
-    const [posErr, posRes] = await safeAwait(
-      withRetry(() =>
-        this.bybit.client.getPositionInfo({
-          category: 'linear',
-          settleCoin: this.config.get<string>('QUOTE_COIN') ?? 'USDT',
-        }),
-      ),
-    );
-    const positions =
-      !posErr && posRes && posRes.retCode === 0
-        ? ((posRes.result?.list ?? []) as Array<{
-            symbol: string;
-            side: string;
-            size: string;
-            avgPrice: string;
-            unrealisedPnl: string;
-          }>)
-        : [];
-
-    const open = positions.filter((p) => Number(p.size) > 0);
+    const [posErr, positions] = await safeAwait(this.binance.getPositions());
+    const open = posErr || !positions ? [] : positions;
 
     const lines: string[] = [];
     lines.push('📊 *Account Status*');
-    lines.push(`Equity: ${account?.totalEquity ?? '?'} USDT`);
-    lines.push(`Available: ${account?.totalAvailableBalance ?? '?'} USDT`);
-    lines.push(`Margin: ${account?.totalMarginBalance ?? '?'} USDT`);
+    lines.push(`Wallet: ${Number(account.totalWalletBalance).toFixed(2)} USDT`);
+    lines.push(`Margin balance: ${Number(account.totalMarginBalance).toFixed(2)} USDT`);
+    lines.push(`Available: ${Number(account.availableBalance).toFixed(2)} USDT`);
+    lines.push(`uPnL: ${Number(account.totalUnrealizedProfit).toFixed(2)} USDT`);
     lines.push('');
-    lines.push(`*Open positions:* ${open.length}`);
+    lines.push(`*Open positions:* ${posErr ? '? (error)' : open.length}`);
     for (const p of open.slice(0, 15)) {
       lines.push(
-        `• ${p.symbol} ${p.side} size=${p.size} @ ${p.avgPrice} | uPnL=${Number(p.unrealisedPnl).toFixed(2)}`,
+        `• ${p.symbol} ${p.positionSide} size=${p.positionAmt.replace('-', '')} @ ${p.entryPrice} | uPnL=${Number(p.unRealizedProfit).toFixed(2)}`,
       );
     }
     await ctx.replyWithMarkdown(lines.join('\n'));
@@ -225,57 +200,50 @@ export class TelegramService implements OnModuleInit, OnApplicationShutdown {
     startOfMonth.setUTCHours(0, 0, 0, 0);
     const startTs = startOfMonth.getTime();
 
-    let cursor: string | undefined;
-    let totalPnl = 0;
-    let totalFees = 0;
-    let trades = 0;
+    let realized = 0;
+    let fees = 0;
+    let funding = 0;
+    let pnlRecords = 0;
+    let failed = false;
 
-    // Bybit caps closed-pnl to 7 days per request, so we paginate by week.
+    // Query in 7-day windows; within a window page forward when 1000 rows come back.
     const WEEK = 7 * 24 * 60 * 60 * 1000;
-    let windowEnd = now;
-    while (windowEnd > startTs) {
-      const windowStart = Math.max(startTs, windowEnd - WEEK);
-      cursor = undefined;
-      do {
-        const [err, res] = await safeAwait(
-          withRetry(() =>
-            this.bybit.client.getClosedPnL({
-              category: 'linear',
-              startTime: windowStart,
-              endTime: windowEnd,
-              limit: 100,
-              cursor,
-            }),
-          ),
-        );
-        if (err || !res || res.retCode !== 0) break;
-        const list = (res.result?.list ?? []) as Array<{
-          closedPnl: string;
-          execFee?: string;
-          openFee?: string;
-          closeFee?: string;
-        }>;
-        for (const row of list) {
-          totalPnl += Number(row.closedPnl ?? 0);
-          totalFees +=
-            Number(row.execFee ?? 0) +
-            Number(row.openFee ?? 0) +
-            Number(row.closeFee ?? 0);
-          trades++;
+    for (let winStart = startTs; winStart < now && !failed; winStart += WEEK) {
+      const winEnd = Math.min(now, winStart + WEEK - 1);
+      let cursor = winStart;
+      for (;;) {
+        const [err, rows] = await safeAwait(this.binance.getIncome(cursor, winEnd));
+        if (err || !rows) {
+          failed = true;
+          break;
         }
-        cursor = (res.result as { nextPageCursor?: string })?.nextPageCursor;
-      } while (cursor);
-      windowEnd = windowStart;
+        for (const r of rows as IncomeRecord[]) {
+          const v = Number(r.income);
+          if (r.incomeType === 'REALIZED_PNL') {
+            realized += v;
+            pnlRecords++;
+          } else if (r.incomeType === 'COMMISSION') fees += v;
+          else if (r.incomeType === 'FUNDING_FEE') funding += v;
+        }
+        if (rows.length < 1000) break;
+        cursor = rows[rows.length - 1].time + 1;
+      }
     }
 
+    const net = realized + fees + funding;
     await ctx.replyWithMarkdown(
       [
         '📈 *Monthly PnL Report*',
         `Period: ${startOfMonth.toISOString().slice(0, 10)} → today`,
-        `Trades closed: ${trades}`,
-        `Net PnL: *${totalPnl.toFixed(2)} USDT*`,
-        `Fees paid: ${totalFees.toFixed(2)} USDT`,
-      ].join('\n'),
+        `Closing fills: ${pnlRecords}`,
+        `Realized PnL: ${realized.toFixed(2)} USDT`,
+        `Fees: ${fees.toFixed(2)} USDT`,
+        `Funding: ${funding.toFixed(2)} USDT`,
+        `Net: *${net.toFixed(2)} USDT*`,
+        failed ? '⚠️ Partial data: an income request failed.' : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
     );
   }
 
@@ -289,7 +257,12 @@ export class TelegramService implements OnModuleInit, OnApplicationShutdown {
         parse_mode: 'Markdown',
       }),
     );
-    if (err) this.logger.warn(`Telegram notify failed: ${err.message}`);
+    if (!err) return;
+    // Exchange error texts (e.g. STOP_MARKET) can break Markdown parsing; resend as plain text.
+    const [plainErr] = await safeAwait(
+      this.bot.telegram.sendMessage(this.allowedChatId, text),
+    );
+    if (plainErr) this.logger.warn(`Telegram notify failed: ${plainErr.message}`);
   }
 
   @OnEvent(EVT_ORDER_PLACED)
@@ -315,8 +288,14 @@ export class TelegramService implements OnModuleInit, OnApplicationShutdown {
   @OnEvent(EVT_ORDER_FAILED)
   async onOrderFailed(evt: OrderFailedEvent): Promise<void> {
     await this.notify(
-      `⚠️ *ORDER FAILED — ${evt.side} ${evt.symbol}*\n${evt.retCode ? `retCode: ${evt.retCode}\n` : ''}${evt.retMsg}`,
+      `⚠️ *ORDER FAILED — ${evt.side} ${evt.symbol}*\n${evt.code !== undefined ? `code: ${evt.code}\n` : ''}${evt.message}`,
     );
+  }
+
+  @OnEvent(EVT_RISK_ALERT)
+  async onRiskAlert(evt: RiskAlertEvent): Promise<void> {
+    const emoji = evt.level === 'critical' ? '🚨' : evt.level === 'warn' ? '🛡️' : 'ℹ️';
+    await this.notify(`${emoji} *${evt.side} ${evt.symbol}*\n${evt.message}`);
   }
 
   @OnEvent(EVT_GRID_OPENED)

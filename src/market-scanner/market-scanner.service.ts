@@ -1,34 +1,26 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
-import { BybitService } from '../bybit/bybit.service';
+import { BinanceService } from '../binance/binance.service';
+import { Kline } from '../binance/binance.types';
 import { MacroTrendService } from '../macro/macro-trend.service';
 import { StrategyService, TradeSuggestion } from '../strategy/strategy.service';
 import { ExecutionService } from '../execution/execution.service';
-import { safeAwait, sleep, withRetry } from '../common/async.utils';
+import { safeAwait, sleep } from '../common/async.utils';
 import { ScanCandidate } from './scan-candidate.interface';
 
-/**
- * Non-crypto commodity perps on Bybit linear that require special agreement
- * (Crude Oil, Gold, Silver, etc.) — always skip.
- */
-const COMMODITY_BLACKLIST = new Set<string>([
-  'CLUSDT',     // WTI Crude Oil
-  'COUSDT',     // Brent Crude
-  'XAUTUSDT',   // Gold (Tether Gold tokenized)
-  'XAUUSDT',    // Gold spot proxy
-  'XAGUSDT',    // Silver
-  'NGUSDT',     // Natural Gas
-  'HGUSDT',     // Copper
+/** Non-crypto TradFi perps (metals, oil, stablecoins) — always skip. */
+const NON_CRYPTO_BLACKLIST = new Set<string>([
+  'XAUUSDT',
+  'XAGUSDT',
+  'XPTUSDT',
+  'XPDUSDT',
+  'CLUSDT',
+  'BZUSDT',
+  'NGUSDT',
+  'USDCUSDT',
+  'FDUSDUSDT',
 ]);
-
-interface Kline {
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
 
 @Injectable()
 export class MarketScannerService {
@@ -43,7 +35,7 @@ export class MarketScannerService {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly bybit: BybitService,
+    private readonly binance: BinanceService,
     private readonly strategy: StrategyService,
     private readonly macro: MacroTrendService,
     private readonly execution: ExecutionService,
@@ -168,29 +160,32 @@ export class MarketScannerService {
   }
 
   /**
-   * Fetches Top N USDT linear perps by 24h turnover.
+   * Fetches Top N USDT-margined crypto perpetuals by 24h quote volume.
    */
   private async fetchTopSymbols(): Promise<string[]> {
-    const [err, res] = await safeAwait(
-      withRetry(() =>
-        this.bybit.client.getTickers({ category: 'linear' }),
-      ),
-    );
-    if (err || !res || res.retCode !== 0) {
+    const [infoErr, symbols] = await safeAwait(this.binance.getExchangeSymbols());
+    const [err, tickers] = await safeAwait(this.binance.get24hTickers());
+    if (infoErr || err || !symbols || !tickers) {
       this.logger.error(
-        `getTickers failed: ${err?.message ?? res?.retMsg ?? 'unknown'}`,
+        `Ticker/exchangeInfo fetch failed: ${(infoErr ?? err)?.message ?? 'unknown'}`,
       );
       return [];
     }
-    const list = (res.result?.list ?? []) as Array<{
-      symbol: string;
-      turnover24h: string;
-      lastPrice: string;
-    }>;
-    return list
-      .filter((t) => t.symbol.endsWith('USDT'))
-      .filter((t) => !COMMODITY_BLACKLIST.has(t.symbol))
-      .map((t) => ({ symbol: t.symbol, turnover: Number(t.turnover24h) }))
+    const tradable = new Set(
+      symbols
+        .filter(
+          (s) =>
+            s.status === 'TRADING' &&
+            s.contractType === 'PERPETUAL' &&
+            s.quoteAsset === 'USDT' &&
+            (!s.underlyingType || s.underlyingType === 'COIN'),
+        )
+        .map((s) => s.symbol),
+    );
+    return tickers
+      .filter((t) => tradable.has(t.symbol))
+      .filter((t) => !NON_CRYPTO_BLACKLIST.has(t.symbol))
+      .map((t) => ({ symbol: t.symbol, turnover: Number(t.quoteVolume) }))
       .sort((a, b) => b.turnover - a.turnover)
       .slice(0, this.topN)
       .map((t) => t.symbol);
@@ -200,36 +195,18 @@ export class MarketScannerService {
    * Pulls 1h klines, computes ATR & range, returns candidate or null if filtered out.
    */
   private async analyzeSymbol(symbol: string): Promise<ScanCandidate | null> {
-    const [err, res] = await safeAwait(
-      withRetry(() =>
-        this.bybit.client.getKline({
-          category: 'linear',
-          symbol,
-          interval: '60',
-          limit: Math.max(this.lookback, this.atrPeriod + 1),
-        }),
+    const [err, klines] = await safeAwait(
+      this.binance.getKlines(
+        symbol,
+        '1h',
+        Math.max(this.lookback, this.atrPeriod + 1),
       ),
     );
-    if (err || !res || res.retCode !== 0) {
-      this.logger.debug(
-        `Kline failed for ${symbol}: ${err?.message ?? res?.retMsg}`,
-      );
+    if (err || !klines) {
+      this.logger.debug(`Kline failed for ${symbol}: ${err?.message}`);
       return null;
     }
-
-    // Bybit returns DESC (newest first). Reverse to chronological.
-    const raw = (res.result?.list ?? []) as string[][];
-    if (raw.length < this.atrPeriod + 1) return null;
-    const klines: Kline[] = raw
-      .slice()
-      .reverse()
-      .map((k) => ({
-        open: Number(k[1]),
-        high: Number(k[2]),
-        low: Number(k[3]),
-        close: Number(k[4]),
-        volume: Number(k[5]),
-      }));
+    if (klines.length < this.atrPeriod + 1) return null;
 
     const atr = this.computeAtr(klines, this.atrPeriod);
     const lastClose = klines[klines.length - 1].close;

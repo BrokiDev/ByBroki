@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bot-Bybit one-shot VPS bootstrap.
+# Bot-Binance one-shot VPS bootstrap.
 # Run as a non-root user with sudo privileges, AFTER cloning the repo.
 # Usage:  bash scripts/vps-bootstrap.sh
 
@@ -61,5 +61,5 @@ echo "  (then copy & run the command PM2 prints)"
 echo ""
 echo "Useful commands:"
 echo "  pm2 status"
-echo "  pm2 logs bot-bybit"
+echo "  pm2 logs bot-binance"
 echo "  pm2 monit"

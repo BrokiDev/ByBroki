@@ -1,6 +1,7 @@
 export const EVT_ORDER_PLACED = 'order.placed';
 export const EVT_ORDER_FAILED = 'order.failed';
 export const EVT_GRID_OPENED = 'grid.opened';
+export const EVT_RISK_ALERT = 'risk.alert';
 
 export interface OrderPlacedEvent {
   symbol: string;
@@ -16,8 +17,8 @@ export interface OrderPlacedEvent {
 export interface OrderFailedEvent {
   symbol: string;
   side: 'LONG' | 'SHORT';
-  retCode?: number;
-  retMsg: string;
+  code?: number;
+  message: string;
 }
 
 export interface GridOpenedEvent {
@@ -28,4 +29,11 @@ export interface GridOpenedEvent {
   qty: number;
   longPlaced: boolean;
   shortPlaced: boolean;
+}
+
+export interface RiskAlertEvent {
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  level: 'info' | 'warn' | 'critical';
+  message: string;
 }

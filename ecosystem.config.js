@@ -1,5 +1,5 @@
 /**
- * PM2 ecosystem file for Bot-Bybit production deployment.
+ * PM2 ecosystem file for Bot-Binance production deployment.
  * Usage on the VPS:
  *   pm2 start ecosystem.config.js
  *   pm2 save
@@ -8,7 +8,7 @@
 module.exports = {
   apps: [
     {
-      name: 'bot-bybit',
+      name: 'bot-binance',
       script: 'dist/main.js',
       cwd: __dirname,
       instances: 1,

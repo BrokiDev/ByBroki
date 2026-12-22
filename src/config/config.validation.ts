@@ -2,15 +2,15 @@
  * Lightweight runtime validator for env vars (no joi dependency).
  */
 export interface EnvVars {
-  BYBIT_API_KEY: string;
-  BYBIT_API_SECRET: string;
-  BYBIT_TESTNET: string;
+  BINANCE_API_KEY: string;
+  BINANCE_API_SECRET: string;
+  BINANCE_TESTNET: string;
+  BINANCE_BASE_URL?: string;
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_CHAT_ID: string;
   DEFAULT_LEVERAGE: string;
   RISK_PER_TRADE_USDT: string;
   QUOTE_COIN: string;
-  CATEGORY: string;
   SCAN_INTERVAL_CRON: string;
   TOP_N_SYMBOLS: string;
   ATR_PERIOD: string;
@@ -21,8 +21,8 @@ export interface EnvVars {
 }
 
 const REQUIRED: (keyof EnvVars)[] = [
-  'BYBIT_API_KEY',
-  'BYBIT_API_SECRET',
+  'BINANCE_API_KEY',
+  'BINANCE_API_SECRET',
   'TELEGRAM_BOT_TOKEN',
   'TELEGRAM_CHAT_ID',
 ];

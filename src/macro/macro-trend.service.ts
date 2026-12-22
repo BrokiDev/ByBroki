@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BybitService } from '../bybit/bybit.service';
-import { safeAwait, withRetry } from '../common/async.utils';
+import { BinanceService } from '../binance/binance.service';
+import { safeAwait } from '../common/async.utils';
 
 export type MacroBias = 'BULL' | 'BEAR' | 'NEUTRAL';
 
@@ -37,7 +37,7 @@ export class MacroTrendService implements OnModuleInit {
 
   constructor(
     private readonly config: ConfigService,
-    private readonly bybit: BybitService,
+    private readonly binance: BinanceService,
   ) {
     this.cacheTtlMs = 60 * 60 * 1000; // 1h
     this.neutralBandPct = Number(
@@ -85,31 +85,16 @@ export class MacroTrendService implements OnModuleInit {
       return cached.snapshot;
     }
 
-    const [err, res] = await safeAwait(
-      withRetry(() =>
-        this.bybit.client.getKline({
-          category: 'linear',
-          symbol,
-          interval: 'D',
-          limit: 250, // need >= emaPeriod + buffer
-        }),
-      ),
+    const [err, klines] = await safeAwait(
+      this.binance.getKlines(symbol, '1d', 250), // need >= emaPeriod + buffer
     );
-    if (err || !res || res.retCode !== 0) {
-      this.logger.debug(
-        `EMA200 kline failed for ${symbol}: ${err?.message ?? res?.retMsg}`,
-      );
+    if (err || !klines) {
+      this.logger.debug(`EMA200 kline failed for ${symbol}: ${err?.message}`);
       return null;
     }
+    if (klines.length < this.emaPeriod + 1) return null;
 
-    const raw = (res.result?.list ?? []) as string[][];
-    if (raw.length < this.emaPeriod + 1) return null;
-
-    // Bybit returns DESC (newest first). Reverse to chronological.
-    const closes = raw
-      .slice()
-      .reverse()
-      .map((k) => Number(k[4]));
+    const closes = klines.map((k) => k.close);
 
     const ema = this.computeEma(closes, this.emaPeriod);
     const price = closes[closes.length - 1];

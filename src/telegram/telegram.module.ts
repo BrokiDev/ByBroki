@@ -1,5 +1,5 @@
 import { Module, forwardRef } from '@nestjs/common';
-import { BybitModule } from '../bybit/bybit.module';
+import { BinanceModule } from '../binance/binance.module';
 import { MacroModule } from '../macro/macro.module';
 import { MarketScannerModule } from '../market-scanner/market-scanner.module';
 import { StrategyModule } from '../strategy/strategy.module';
@@ -7,7 +7,7 @@ import { TelegramService } from './telegram.service';
 
 @Module({
   imports: [
-    BybitModule,
+    BinanceModule,
     StrategyModule,
     MacroModule,
     forwardRef(() => MarketScannerModule),

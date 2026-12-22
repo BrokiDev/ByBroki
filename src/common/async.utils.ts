@@ -1,5 +1,5 @@
 /**
- * Normalizes anything thrown (Error, string, plain object from bybit-api, etc.)
+ * Normalizes anything thrown (Error, string, plain object, etc.)
  * into a real Error with a useful message.
  */
 export function toError(err: unknown): Error {
@@ -7,10 +7,10 @@ export function toError(err: unknown): Error {
   if (typeof err === 'string') return new Error(err);
   if (err && typeof err === 'object') {
     const o = err as Record<string, unknown>;
-    // bybit-api error shape: { retCode, retMsg, result, ... }
-    if ('retCode' in o || 'retMsg' in o) {
+    // Binance error shape: { code, msg }
+    if ('code' in o && 'msg' in o) {
       const wrapped = new Error(
-        `Bybit error retCode=${o.retCode ?? '?'} retMsg=${o.retMsg ?? '?'}`,
+        `Binance error code=${o.code ?? '?'} msg=${o.msg ?? '?'}`,
       );
       (wrapped as Error & { raw?: unknown }).raw = err;
       return wrapped;
@@ -46,8 +46,8 @@ export const sleep = (ms: number): Promise<void> =>
   new Promise((res) => setTimeout(res, ms));
 
 /**
- * Retries an async fn with exponential backoff. Designed for Bybit rate limits
- * (retCode 10006/10018) and transient network errors.
+ * Retries an async fn with exponential backoff. Designed for Binance rate limits
+ * (HTTP 429 / code -1003) and transient network errors. HTTP 418 (IP ban) is NOT retried.
  */
 export async function withRetry<T>(
   fn: () => Promise<T>,
@@ -63,10 +63,11 @@ export async function withRetry<T>(
       lastErr = err;
       const e = toError(err);
       const msg = e.message;
-      const isRateLimit = /rate limit|10006|10018|429/i.test(msg);
-      const isNetwork = /ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up/i.test(
-        msg,
-      );
+      const isRateLimit = /rate limit|code=-1003|HTTP 429|too many requests/i.test(msg);
+      const isNetwork =
+        /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|TimeoutError|HTTP 50[234]|code=-1001/i.test(
+          msg,
+        );
       if (attempt === retries || (!isRateLimit && !isNetwork)) {
         throw e;
       }

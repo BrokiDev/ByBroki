@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
-import { BybitModule } from './bybit/bybit.module';
+import { BinanceModule } from './binance/binance.module';
 import { MacroModule } from './macro/macro.module';
 import { MarketScannerModule } from './market-scanner/market-scanner.module';
 import { StrategyModule } from './strategy/strategy.module';
@@ -19,7 +19,7 @@ import { configValidationSchema } from './config/config.validation';
     }),
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
-    BybitModule,
+    BinanceModule,
     MacroModule,
     StrategyModule,
     ExecutionModule,
